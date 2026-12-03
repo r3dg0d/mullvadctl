@@ -18,6 +18,7 @@ pub fn run(
     country: Option<&str>,
     fastest: bool,
     dry_run: bool,
+    paths: &crate::util::xdg::XdgPaths,
 ) -> Result<()> {
     let mut args: Vec<String> = vec!["relay".into(), "set".into()];
 
@@ -83,5 +84,6 @@ pub fn run(
         },
         || format!("Connecting via Mullvad CLI…\n{}", output.trim()),
     )?;
+    crate::commands::history::record(paths, "action", "connect_requested", None, None);
     Ok(())
 }

@@ -1,10 +1,8 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::net::ToSocketAddrs;
 use std::time::Duration;
 
 const DEFAULT_IP_URL: &str = "https://am.i.mullvad.net/json";
-const FALLBACK_IP_URL: &str = "https://ifconfig.co/json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PublicIpInfo {
@@ -24,18 +22,11 @@ pub struct DnsInfo {
     pub notes: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ConnectivityReport {
-    pub public_ip: PublicIpInfo,
-    pub dns: DnsInfo,
-    pub ipv6_addresses: Vec<String>,
-    pub can_resolve: bool,
-}
-
 pub fn fetch_public_ip(url_override: Option<&str>) -> PublicIpInfo {
     let urls: Vec<&str> = match url_override {
         Some(u) => vec![u],
-        None => vec![DEFAULT_IP_URL, FALLBACK_IP_URL],
+        // Only Mullvad's own endpoint by default: no third-party fallback.
+        None => vec![DEFAULT_IP_URL],
     };
     for url in &urls {
         match fetch_one(url) {
@@ -90,7 +81,7 @@ fn fetch_one(url: &str) -> Result<PublicIpInfo> {
         });
     }
 
-    // ifconfig.co/json
+    // Generic shape (custom ip_check_url, e.g. ifconfig.co-style JSON)
     Ok(PublicIpInfo {
         ip: v.get("ip").and_then(|x| x.as_str()).map(str::to_string),
         country: v
@@ -156,68 +147,4 @@ pub fn read_dns_resolvers() -> DnsInfo {
         }
     }
     info
-}
-
-pub fn list_ipv6_addrs() -> Vec<String> {
-    let mut out = Vec::new();
-    let Ok(output) = std::process::Command::new("ip")
-        .args(["-6", "-o", "addr", "show", "scope", "global"])
-        .output()
-    else {
-        return out;
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    for line in text.lines() {
-        // format: N: iface    inet6 ADDR/PREFIX ...
-        let parts: Vec<_> = line.split_whitespace().collect();
-        if let Some(idx) = parts.iter().position(|p| *p == "inet6") {
-            if let Some(addr) = parts.get(idx + 1) {
-                out.push(addr.to_string());
-            }
-        }
-    }
-    out
-}
-
-pub fn can_resolve(host: &str) -> bool {
-    format!("{host}:443").to_socket_addrs().is_ok()
-}
-
-pub fn connectivity_report(url_override: Option<&str>) -> ConnectivityReport {
-    ConnectivityReport {
-        public_ip: fetch_public_ip(url_override),
-        dns: read_dns_resolvers(),
-        ipv6_addresses: list_ipv6_addrs(),
-        can_resolve: can_resolve("am.i.mullvad.net"),
-    }
-}
-
-/// Simple DNS leak heuristic: if VPN connected (caller asserts) and resolvers
-/// look like common ISP/LAN DNS, flag it.
-pub fn dns_leak_heuristics(dns: &DnsInfo, vpn_connected: bool) -> Vec<String> {
-    let mut findings = Vec::new();
-    if !vpn_connected {
-        findings.push("VPN not connected — DNS leak check inconclusive".into());
-        return findings;
-    }
-    for ns in &dns.resolvers {
-        if ns.starts_with("192.168.") || ns.starts_with("10.0.") || ns.starts_with("172.16.") {
-            findings.push(format!(
-                "resolver {ns} looks like LAN/ISP — potential DNS leak path"
-            ));
-        }
-        // Well-known public DNS while on VPN can still be intentional (DoH/DoT)
-        if matches!(
-            ns.as_str(),
-            "8.8.8.8" | "8.8.4.4" | "1.1.1.1" | "1.0.0.1" | "9.9.9.9"
-        ) {
-            findings.push(format!(
-                "public resolver {ns} in use while VPN up — ensure traffic is tunnelled"
-            ));
-        }
-    }
-    if findings.is_empty() {
-        findings.push("no obvious LAN/public DNS leak heuristics triggered".into());
-    }
-    findings
 }

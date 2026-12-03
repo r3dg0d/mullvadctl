@@ -1,6 +1,7 @@
 mod commands;
 mod mullvad;
 mod net;
+mod report;
 mod session;
 mod util;
 
@@ -50,8 +51,26 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Show VPN state, relay, exit IP, DNS, IPv6, and related hints
-    Status,
+    /// Tunnel state and Mullvad security settings (privsec.report/v1 with --json).
+    /// Contacts nothing external unless --verify-exit is given.
+    Status {
+        #[command(flatten)]
+        exit: ExitArgs,
+    },
+    /// Same as `status --verify-exit`: also ask am.i.mullvad.net whether the
+    /// exit IP is Mullvad's (skipped while disconnected)
+    Check {
+        /// Check even while disconnected (reveals your real IP to the endpoint)
+        #[arg(long)]
+        allow_disconnected_check: bool,
+    },
+    /// Alias of `status` (kept for compatibility)
+    Report {
+        #[command(flatten)]
+        exit: ExitArgs,
+    },
+    /// Read-only diagnostics: settings, relay-constraint sanity, reconnect loops
+    Diagnose,
     /// Connect via official mullvad CLI
     Connect {
         /// Country code or name (e.g. se)
@@ -68,28 +87,125 @@ enum Commands {
         #[arg(long)]
         fastest: bool,
     },
-    /// Connectivity + public IP verification + DNS leak heuristics
-    Check,
-    /// OPSEC-style network report
-    Report,
     /// Restore and verify the state saved by an interrupted privacy-session
     Restore,
     /// Save VPN state, connect and verify, then restore and verify on Ctrl+C/SIGTERM
     #[command(name = "privacy-session")]
     PrivacySession,
-    /// Browse/filter relays from `mullvad relay list`
+    /// Browse relays, manage favorites, measure latency
+    #[command(args_conflicts_with_subcommands = true)]
     Relay {
+        #[command(subcommand)]
+        action: Option<RelayCmd>,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
+    /// Tunnel state changes and mullvadctl actions, newest first
+    History {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Follow tunnel state changes (event-driven; one JSON object per line with --json)
+    Watch {
+        /// Send a desktop notification on every change
         #[arg(long)]
-        country: Option<String>,
-        #[arg(long)]
-        city: Option<String>,
-        #[arg(long)]
-        provider: Option<String>,
+        notify: bool,
+        /// Stop after this many changes
+        #[arg(long, hide = true)]
+        max_events: Option<usize>,
+    },
+    /// Named relay-location presets (config: profiles.json)
+    Profile {
+        #[command(subcommand)]
+        action: ProfileCmd,
     },
     /// Generate shell completions
     Completions {
         #[arg(value_enum)]
         shell: Shell,
+    },
+}
+
+#[derive(clap::Args, Debug, Default)]
+struct ExitArgs {
+    /// Ask the check endpoint (default am.i.mullvad.net) for the exit IP
+    #[arg(long)]
+    verify_exit: bool,
+    /// With --verify-exit: also check while disconnected (reveals your real IP to the endpoint)
+    #[arg(long, requires = "verify_exit")]
+    allow_disconnected_check: bool,
+}
+
+#[derive(clap::Args, Debug, Default, Clone)]
+struct FilterArgs {
+    #[arg(long)]
+    country: Option<String>,
+    #[arg(long)]
+    city: Option<String>,
+    #[arg(long)]
+    provider: Option<String>,
+    /// Only Mullvad-owned servers
+    #[arg(long)]
+    owned: bool,
+    /// Free-text search over hostname, country and city
+    #[arg(long)]
+    search: Option<String>,
+}
+
+impl FilterArgs {
+    fn to_filter(&self) -> mullvad::relays::Filter {
+        mullvad::relays::Filter {
+            country: self.country.clone(),
+            city: self.city.clone(),
+            provider: self.provider.clone(),
+            owned_only: self.owned,
+            search: self.search.clone(),
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum RelayCmd {
+    /// List relays (default)
+    List {
+        #[command(flatten)]
+        filter: FilterArgs,
+        /// Only favorites
+        #[arg(long)]
+        favorites: bool,
+    },
+    /// Show, add or remove favorite locations ("se", "se got", or a hostname)
+    Favorites {
+        #[arg(long, conflicts_with = "remove")]
+        add: Option<String>,
+        #[arg(long)]
+        remove: Option<String>,
+    },
+    /// Ping matching relays (sends ICMP to Mullvad servers; needs --yes)
+    Latency {
+        #[command(flatten)]
+        filter: FilterArgs,
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ProfileCmd {
+    /// List profiles
+    List,
+    /// Apply a profile's relay location (previewed, confirmed, verified)
+    Apply {
+        name: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Restore the relay location saved before the last apply
+    Revert {
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -156,30 +272,61 @@ fn real_main() -> Result<()> {
         .unwrap_or_else(|| paths.default_config_file());
     let cfg = AppConfig::load(Some(&cfg_path))?;
 
+    let ex = |e: &ExitArgs| commands::status::ExitCheck {
+        verify: e.verify_exit,
+        allow_disconnected: e.allow_disconnected_check,
+    };
     match cli.command {
-        Commands::Status => commands::status::run(&out, &cfg)?,
+        Commands::Status { exit } | Commands::Report { exit } => {
+            commands::status::run(&out, &cfg, &paths, ex(&exit))?
+        }
+        Commands::Check {
+            allow_disconnected_check,
+        } => commands::status::run(
+            &out,
+            &cfg,
+            &paths,
+            commands::status::ExitCheck {
+                verify: true,
+                allow_disconnected: allow_disconnected_check,
+            },
+        )?,
+        Commands::Diagnose => commands::diagnose::run(&out, &paths)?,
         Commands::Connect { country, fastest } => {
-            commands::connect::run(&out, &cfg, country.as_deref(), fastest, cli.dry_run)?
+            commands::connect::run(&out, &cfg, country.as_deref(), fastest, cli.dry_run, &paths)?
         }
         Commands::Rotate { country, fastest } => {
-            commands::rotate::run(&out, &cfg, country.as_deref(), fastest, cli.dry_run)?
+            commands::rotate::run(&out, &cfg, country.as_deref(), fastest, cli.dry_run, &paths)?
         }
-        Commands::Check => commands::check::run(&out, &cfg)?,
-        Commands::Report => commands::report::run(&out, &cfg)?,
         Commands::Restore => commands::restore::run(&out, &cfg, &paths, cli.dry_run)?,
         Commands::PrivacySession => {
             commands::privacy_session::run(&out, &cfg, &paths, cli.dry_run)?
         }
-        Commands::Relay {
-            country,
-            city,
-            provider,
-        } => commands::relay::run(
-            &out,
-            country.as_deref(),
-            city.as_deref(),
-            provider.as_deref(),
-        )?,
+        Commands::Relay { action, filter } => match action {
+            None => commands::relay::list(&out, &paths, &filter.to_filter(), false)?,
+            Some(RelayCmd::List { filter, favorites }) => {
+                commands::relay::list(&out, &paths, &filter.to_filter(), favorites)?
+            }
+            Some(RelayCmd::Favorites { add, remove }) => {
+                commands::relay::favorite(&out, &paths, add, remove)?
+            }
+            Some(RelayCmd::Latency { filter, limit, yes }) => {
+                commands::relay::latency(&out, &cfg, &filter.to_filter(), limit, yes, cli.dry_run)?
+            }
+        },
+        Commands::History { limit } => commands::history::run(&out, &paths, limit)?,
+        Commands::Watch { notify, max_events } => {
+            commands::watch::run(&out, &paths, notify, max_events)?
+        }
+        Commands::Profile { action } => match action {
+            ProfileCmd::List => commands::profile::list(&out, &paths)?,
+            ProfileCmd::Apply { name, yes } => {
+                commands::profile::apply(&out, &paths, &name, yes, cli.dry_run)?
+            }
+            ProfileCmd::Revert { yes } => {
+                commands::profile::revert(&out, &paths, yes, cli.dry_run)?
+            }
+        },
         Commands::Completions { .. } => unreachable!(),
     }
     Ok(())
