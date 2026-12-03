@@ -19,8 +19,15 @@ Owner: **r3dg0d** · License: **MIT**
 | `report` | OPSEC-style informational network report |
 | `restore` | Restore and verify the state saved by an interrupted `privacy-session` |
 | `privacy-session` | Save state → optional `macrandom` → connect → verify → restore and verify on Ctrl+C / SIGTERM |
-| `relay` | Browse/filter `mullvad relay list` by country/city/provider |
-| `completions` | Shell completions (bash/zsh/fish/powershell/elvish) |
+| `status` / `report` | Tunnel state and Mullvad security settings as `privsec.report/v1`; **no external requests** |
+| `check` | `status` + ask am.i.mullvad.net whether the exit IP is Mullvad's — **only while connected** |
+| `diagnose` | read-only: settings, relay-constraint sanity, reconnect loops from history |
+| `relay [list]` | browse relays by country/city/provider/ownership/search, with favorites |
+| `relay favorites` | add/remove favorite locations |
+| `relay latency --yes` | opt-in ICMP latency to matching relays |
+| `history` | tunnel state changes (recorded by `watch`) and mullvadctl actions |
+| `watch [--notify]` | event-driven state changes (`mullvad status listen`), optional desktop notifications |
+| `profile list\|apply\|revert` | named relay-location presets, previewed, confirmed, verified, reversible |
 
 Global flags: `--json` `--verbose` `--quiet` `--config` `--dry-run` `--help` `--version`
 
@@ -65,6 +72,7 @@ prefer_fastest = false
 use_macrandom = true
 # ip_check_url = "https://am.i.mullvad.net/json"
 connect_timeout = 30   # seconds to wait for connected/disconnected (1–300)
+allow_relay_ping = false  # let `relay latency` run without --yes
 ```
 
 JSON configs are also accepted.
@@ -97,6 +105,14 @@ reports it and you set it with `mullvad relay set location`. When
 addresses back. Records from mullvadctl 0.1.x are migrated, but they only
 know the previous connected/disconnected state.
 
+Favorites: `$XDG_CONFIG_HOME/mullvadctl/favorites.json`; profiles:
+`$XDG_CONFIG_HOME/mullvadctl/profiles.json`
+(`{"schema_version":1,"profiles":{"nordic":{"location":"se","description":"…"}}}`);
+history: `$XDG_STATE_HOME/mullvadctl/history.json` (last 1000 entries / 90 days).
+All files 0600 in 0700 directories, written atomically.
+
+Machine-readable interfaces for UIs are documented in [docs/json.md](docs/json.md).
+
 ### Exit codes
 
 | code | meaning |
@@ -111,7 +127,11 @@ know the previous connected/disconnected state.
 ## Security model (honest)
 
 - Shells out to `mullvad` — never talks WireGuard keys itself
-- Public IP checks use `https://am.i.mullvad.net/json` (fallback `ifconfig.co`)
+- No external requests by default. `status` reads the Mullvad daemon only
+  (the daemon's own `mullvad_exit_ip` verdict). `check` / `--verify-exit`
+  make one request to `ip_check_url` (default `https://am.i.mullvad.net/json`,
+  no third-party fallback) and only while connected, unless
+  `--allow-disconnected-check`. `relay latency` pings relays only with `--yes`.
 - DNS “leak” findings are **heuristics**, not proofs
 - Does not disable Mullvad lockdown/kill-switch
 - Fail closed when `mullvad` is absent (clear install message, exit code 2)
