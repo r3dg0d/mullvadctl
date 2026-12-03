@@ -11,7 +11,7 @@ documentation = "https://docs.rs/mullvadctl"
 readme = "README.md"
 keywords = ["mullvad", "vpn", "privacy", "opsec", "cli"]
 categories = ["command-line-utilities", "network-programming"]
-rust-version = "1.75"
+rust-version = "1.89"
 
 [[bin]]
 name = "mullvadctl"
@@ -22,7 +22,7 @@ anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4.5"
-ctrlc = "3.4"
+ctrlc = { version = "3.4", features = ["termination"] }
 directories = "5"
 rand = "0.8"
 regex = "1.11"

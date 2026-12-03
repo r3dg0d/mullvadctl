@@ -17,8 +17,8 @@ Owner: **r3dg0d** · License: **MIT**
 | `rotate` | Random or fastest/any relay rotation |
 | `check` | Connectivity + public IP before/after-style verification + DNS leak **heuristics** |
 | `report` | OPSEC-style informational network report |
-| `restore` | Restore state remembered by `privacy-session` |
-| `privacy-session` | Snapshot state → optional `macrandom` → connect → verify → restore on Ctrl+C / `restore` |
+| `restore` | Restore and verify the state saved by an interrupted `privacy-session` |
+| `privacy-session` | Save state → optional `macrandom` → connect → verify → restore and verify on Ctrl+C / SIGTERM |
 | `relay` | Browse/filter `mullvad relay list` by country/city/provider |
 | `completions` | Shell completions (bash/zsh/fish/powershell/elvish) |
 
@@ -64,11 +64,49 @@ preferred_country = "se"
 prefer_fastest = false
 use_macrandom = true
 # ip_check_url = "https://am.i.mullvad.net/json"
+connect_timeout = 30   # seconds to wait for connected/disconnected (1–300)
 ```
 
 JSON configs are also accepted.
 
 State for privacy sessions: `$XDG_STATE_HOME/mullvadctl/privacy-session.json`
+(directory mode 0700, file mode 0600, written atomically).
+
+### How privacy-session recovery works
+
+1. Takes an exclusive lock (`privacy-session.lock`). A second session, or a
+   `restore` while a session is live, is refused (exit 4).
+2. Reads the tunnel state (`mullvad status --json`) and relay location
+   constraint (`mullvad relay get`) and writes them to the recovery record
+   **before** changing anything (including before `macrandom`).
+3. Runs `mullvad connect` and polls until the daemon reports `connected`, up to
+   `connect_timeout`. `connecting`/`error` states are waited through, not
+   treated as success. No third-party IP service is contacted; the exit-IP
+   verdict comes from the Mullvad daemon's own status.
+4. On Ctrl+C or SIGTERM (also during the connect wait) it restores the relay
+   location and tunnel state, then **reads them back**. The record is removed
+   only if the read-back matches. Otherwise it is kept (phase
+   `restore_failed`, with reasons) and the command exits 3.
+5. If the process is killed, the record stays. Run `mullvadctl restore` to
+   finish the recovery; use `--dry-run` to preview it.
+
+Limits: relay constraints mullvadctl does not understand (for example
+custom lists) are never guessed at. If one changes during a session, restore
+reports it and you set it with `mullvad relay set location`. When
+`macrandom` was used, run `macrandom restore` to get your original MAC
+addresses back. Records from mullvadctl 0.1.x are migrated, but they only
+know the previous connected/disconnected state.
+
+### Exit codes
+
+| code | meaning |
+|---|---|
+| 0 | success (for `restore`: state verified, or no record to restore) |
+| 1 | general error |
+| 2 | `mullvad` CLI not found |
+| 3 | restore ran but could not be verified; recovery record kept |
+| 4 | another privacy-session holds the session lock |
+| 5 | tunnel did not reach the requested state before the deadline |
 
 ## Security model (honest)
 

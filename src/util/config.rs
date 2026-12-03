@@ -13,9 +13,15 @@ pub struct AppConfig {
     pub ip_check_url: Option<String>,
     /// Call macrandom if installed during privacy-session.
     pub use_macrandom: bool,
+    /// Seconds to wait for the tunnel to reach a requested state (default 30, max 300).
+    pub connect_timeout: Option<u64>,
 }
 
 impl AppConfig {
+    pub fn connect_timeout_secs(&self) -> u64 {
+        self.connect_timeout.unwrap_or(30).clamp(1, 300)
+    }
+
     pub fn load(path: Option<&Path>) -> Result<Self> {
         let Some(path) = path else {
             return Ok(Self::default());
@@ -50,6 +56,11 @@ impl AppConfig {
                 "prefer_fastest" => cfg.prefer_fastest = v == "true" || v == "1",
                 "ip_check_url" => cfg.ip_check_url = Some(v.to_string()),
                 "use_macrandom" => cfg.use_macrandom = v == "true" || v == "1",
+                "connect_timeout" => {
+                    cfg.connect_timeout = Some(v.parse().with_context(|| {
+                        format!("connect_timeout must be a number of seconds, got {v:?}")
+                    })?)
+                }
                 _ => {}
             }
         }

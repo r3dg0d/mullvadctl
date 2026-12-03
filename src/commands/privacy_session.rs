@@ -1,12 +1,12 @@
+use crate::mullvad::backend::CliMullvad;
 use crate::mullvad::client;
-use crate::mullvad::parse::parse_status;
-use crate::net::check::fetch_public_ip;
-use crate::session::{clear_session, save_session, SavedSession};
+use crate::session::machine::{self, StartOptions, WaitOutcome, WaitPolicy};
+use crate::session::SessionStore;
 use crate::util::config::AppConfig;
+use crate::util::exit::{self, Exit};
 use crate::util::output::OutputOpts;
 use crate::util::xdg::XdgPaths;
 use anyhow::Result;
-use chrono::Utc;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -14,114 +14,143 @@ use std::thread;
 use std::time::Duration;
 
 #[derive(Serialize)]
-struct SessionLive {
-    status: String,
-    exit_ip: Option<String>,
-    mullvad_exit: Option<bool>,
-    notes: Vec<String>,
+struct SessionPlan {
+    status: &'static str,
+    steps: Vec<String>,
 }
 
 pub fn run(out: &OutputOpts, cfg: &AppConfig, paths: &XdgPaths, dry_run: bool) -> Result<()> {
-    paths.ensure_all()?;
-    let raw = client::run_mullvad_ok(&["status"])?;
-    let before = parse_status(&raw);
-    let ip_before = fetch_public_ip(cfg.ip_check_url.as_deref());
-
-    let mut notes = Vec::new();
-    notes.push("privacy-session remembers prior VPN state and restores on end".into());
-
-    if cfg.use_macrandom {
-        match client::run_macrandom_if_present(dry_run)? {
-            Some(msg) => notes.push(format!("macrandom: {}", msg.trim())),
-            None => notes.push("macrandom not installed — skipped (optional)".into()),
-        }
-    } else {
-        notes.push("use_macrandom=false — not invoking macrandom".into());
-    }
+    let store = SessionStore::new(paths);
+    let m = CliMullvad;
 
     if dry_run {
-        notes.push(
-            "dry-run: would connect Mullvad, verify tunnel, wait for Ctrl+C, then restore".into(),
-        );
-        out.emit_or_human(
-            &SessionLive {
-                status: "dry-run".into(),
-                exit_ip: ip_before.ip,
-                mullvad_exit: ip_before.mullvad_exit_ip,
-                notes: notes.clone(),
-            },
-            || {
-                let mut s = String::from("privacy-session (dry-run):\n");
-                for n in &notes {
-                    s.push_str(&format!("- {n}\n"));
-                }
-                s
-            },
-        )?;
-        return Ok(());
-    }
-
-    let session = SavedSession {
-        started_at: Utc::now().to_rfc3339(),
-        previous_relay: before.relay.clone(),
-        previous_connected: before.connected,
-        previous_public_ip: ip_before.ip.clone(),
-        macrandom_invoked: cfg.use_macrandom,
-        notes: notes.clone(),
-    };
-    save_session(paths, &session)?;
-
-    // Connect
-    let _ = client::run_mullvad_ok(&["connect"])?;
-    // Brief wait for tunnel
-    thread::sleep(Duration::from_secs(2));
-    let after_status = parse_status(&client::run_mullvad_ok(&["status"])?);
-    let after_ip = fetch_public_ip(cfg.ip_check_url.as_deref());
-
-    let mut live_notes = notes.clone();
-    live_notes.push(format!("tunnel state now: {}", after_status.state));
-    if let Some(ip) = &after_ip.ip {
-        live_notes.push(format!("exit IP: {ip}"));
-    }
-    match after_ip.mullvad_exit_ip {
-        Some(true) => live_notes.push("verified Mullvad exit IP".into()),
-        Some(false) => live_notes.push("WARNING: not a Mullvad exit IP".into()),
-        None => live_notes.push("could not confirm mullvad_exit_ip flag".into()),
-    }
-    live_notes.push("Press Ctrl+C to end session and restore…".into());
-
-    out.emit_or_human(
-        &SessionLive {
-            status: after_status.state.clone(),
-            exit_ip: after_ip.ip.clone(),
-            mullvad_exit: after_ip.mullvad_exit_ip,
-            notes: live_notes.clone(),
-        },
-        || {
-            let mut s = String::from("privacy-session active:\n");
-            for n in &live_notes {
-                s.push_str(&format!("- {n}\n"));
+        let mut steps = vec![
+            "read tunnel state (mullvad status --json) and relay constraints (mullvad relay get)"
+                .into(),
+            format!(
+                "write recovery record to {} (mode 0600)",
+                store.record_path().display()
+            ),
+        ];
+        if cfg.use_macrandom {
+            steps.push(
+                client::run_macrandom_if_present(true)?
+                    .unwrap_or_else(|| "macrandom not installed — would skip".into()),
+            );
+        }
+        steps.push(format!(
+            "mullvad connect, then wait up to {}s for a verified 'connected' state",
+            cfg.connect_timeout_secs()
+        ));
+        steps.push("on Ctrl+C / SIGTERM: restore relay constraints and tunnel state, verify, then remove the record".into());
+        let plan = SessionPlan {
+            status: "dry-run",
+            steps,
+        };
+        return out.emit_or_human(&plan, || {
+            let mut s = String::from("privacy-session (dry-run) would:\n");
+            for st in &plan.steps {
+                s.push_str(&format!("- {st}\n"));
             }
             s
+        });
+    }
+
+    let Some(lock) = store.try_lock()? else {
+        return Err(Exit::new(
+            exit::SESSION_CONFLICT,
+            "another mullvadctl privacy-session is running; end it with Ctrl+C in that terminal",
+        )
+        .into());
+    };
+
+    // Register before changing anything so an interrupt during connect still
+    // leads to a restore.
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let s = stop.clone();
+        ctrlc::set_handler(move || s.store(true, Ordering::SeqCst))?;
+    }
+
+    let policy = WaitPolicy {
+        timeout: Duration::from_secs(cfg.connect_timeout_secs()),
+        ..WaitPolicy::default()
+    };
+    let mac = || -> Result<String> {
+        Ok(client::run_macrandom_if_present(false)?
+            .unwrap_or_else(|| "not installed — skipped".into()))
+    };
+    let report = machine::start(
+        &m,
+        &store,
+        &lock,
+        StartOptions {
+            policy,
+            cancel: &stop,
+            macrandom: if cfg.use_macrandom { Some(&mac) } else { None },
         },
     )?;
 
-    let running = Arc::new(AtomicBool::new(true));
-    let r = running.clone();
-    ctrlc::set_handler(move || {
-        r.store(false, Ordering::SeqCst);
+    let connected = matches!(report.connect, WaitOutcome::Reached { .. });
+    out.emit_or_human(&report, || {
+        let mut s = String::new();
+        for n in &report.notes {
+            s.push_str(&format!("- {n}\n"));
+        }
+        match &report.connect {
+            WaitOutcome::Reached { status } => {
+                s.push_str(&format!(
+                    "privacy-session active: connected to {} ({}, {})\n",
+                    status.hostname.as_deref().unwrap_or("unknown relay"),
+                    status.city.as_deref().unwrap_or("?"),
+                    status.country.as_deref().unwrap_or("?"),
+                ));
+                s.push_str(match status.mullvad_exit_ip {
+                    Some(true) => "- Mullvad daemon reports a Mullvad exit IP\n",
+                    Some(false) => {
+                        "- WARNING: Mullvad daemon reports this is NOT a Mullvad exit IP\n"
+                    }
+                    None => "- exit IP not yet verified by the Mullvad daemon\n",
+                });
+                s.push_str("Press Ctrl+C to end the session and restore…");
+            }
+            WaitOutcome::TimedOut { .. } => {
+                s.push_str("tunnel did not connect in time — restoring prior state…")
+            }
+            WaitOutcome::Cancelled { .. } => s.push_str("cancelled — restoring prior state…"),
+        }
+        s
     })?;
 
-    while running.load(Ordering::SeqCst) {
-        thread::sleep(Duration::from_millis(200));
+    if connected {
+        while !stop.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(200));
+        }
+        out.print_human("Ending privacy-session — restoring…");
     }
 
-    // Restore
-    out.print_human("Ending privacy-session — restoring…");
-    if !session.previous_connected {
-        let _ = client::run_mullvad_ok(&["disconnect"]);
+    let rec = match store.load()? {
+        Some(l) => l.into_record(),
+        None => anyhow::bail!("recovery record disappeared during the session"),
+    };
+    let restored = machine::restore(&m, &store, &lock, rec, policy)?;
+    out.emit_or_human(&restored, || super::restore::render(&restored))?;
+    if !restored.verified {
+        return Err(Exit::new(
+            exit::RESTORE_UNVERIFIED,
+            format!(
+                "restore could not be verified; recovery record kept at {}. Fix the issues above and run `mullvadctl restore`.",
+                store.record_path().display()
+            ),
+        )
+        .into());
     }
-    clear_session(paths)?;
-    out.print_human("privacy-session ended.");
+    if !connected {
+        return Err(Exit::new(
+            exit::TIMEOUT,
+            "privacy-session did not start: tunnel never verified connected",
+        )
+        .into());
+    }
     Ok(())
 }
