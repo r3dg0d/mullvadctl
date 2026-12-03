@@ -1,6 +1,13 @@
 use anyhow::{bail, Context, Result};
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Upper bound for a single `mullvad` CLI invocation. The CLI talks to a local
+/// daemon over a socket; anything slower than this is treated as a hang.
+pub const CLI_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Locate the official `mullvad` CLI binary.
 pub fn find_mullvad() -> Result<PathBuf> {
@@ -12,7 +19,7 @@ pub fn find_mullvad() -> Result<PathBuf> {
     })
 }
 
-fn which(bin: &str) -> Option<PathBuf> {
+pub fn which(bin: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths).find_map(|dir| {
             let full = dir.join(bin);
@@ -25,29 +32,85 @@ fn which(bin: &str) -> Option<PathBuf> {
     })
 }
 
-pub fn run_mullvad(args: &[&str]) -> Result<Output> {
-    let bin = find_mullvad()?;
-    let output = Command::new(&bin)
+pub struct BoundedOutput {
+    pub status: ExitStatus,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+fn drain(mut r: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        // Cap captured output at 4 MiB; the rest is discarded but still drained.
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = r.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if buf.len() < 4 << 20 {
+                buf.extend_from_slice(&chunk[..n]);
+            }
+        }
+        buf
+    })
+}
+
+fn kill_and_reap(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Run a program with a hard deadline; the child is killed and reaped on
+/// timeout so no orphan is left behind.
+pub fn run_bounded(bin: &PathBuf, args: &[&str], timeout: Duration) -> Result<BoundedOutput> {
+    let mut child = Command::new(bin)
         .args(args)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .with_context(|| format!("failed to execute {} {:?}", bin.display(), args))?;
-    Ok(output)
+    let out = drain(child.stdout.take().expect("piped stdout"));
+    let err = drain(child.stderr.take().expect("piped stderr"));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() >= deadline => {
+                kill_and_reap(&mut child);
+                bail!(
+                    "{} {} timed out after {}s",
+                    bin.display(),
+                    args.join(" "),
+                    timeout.as_secs()
+                );
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(25)),
+            Err(e) => {
+                kill_and_reap(&mut child);
+                return Err(e).context("waiting for child process");
+            }
+        }
+    };
+    Ok(BoundedOutput {
+        status,
+        stdout: String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned(),
+        stderr: String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned(),
+    })
 }
 
 pub fn run_mullvad_ok(args: &[&str]) -> Result<String> {
-    let output = run_mullvad(args)?;
+    let bin = find_mullvad()?;
+    let output = run_bounded(&bin, args, CLI_TIMEOUT)?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
         bail!(
             "mullvad {} failed (exit {:?}): {}",
             args.join(" "),
             output.status.code(),
-            stderr.trim()
+            output.stderr.trim()
         );
     }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    Ok(output.stdout)
 }
 
 /// Optional macrandom dependency.
@@ -58,17 +121,8 @@ pub fn run_macrandom_if_present(dry_run: bool) -> Result<Option<String>> {
     if dry_run {
         return Ok(Some(format!("would run: {} randomize", bin.display())));
     }
-    let output = Command::new(&bin)
-        .args(["randomize"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .with_context(|| format!("run {}", bin.display()))?;
-    let combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = run_bounded(&bin, &["randomize"], Duration::from_secs(60))?;
+    let combined = format!("{}{}", output.stdout, output.stderr);
     if !output.status.success() {
         bail!("macrandom failed: {}", combined.trim());
     }

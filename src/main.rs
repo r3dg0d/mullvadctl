@@ -72,9 +72,9 @@ enum Commands {
     Check,
     /// OPSEC-style network report
     Report,
-    /// Restore network/session state from privacy-session
+    /// Restore and verify the state saved by an interrupted privacy-session
     Restore,
-    /// Remember state, optionally macrandom, connect, verify, restore on Ctrl+C
+    /// Save VPN state, connect and verify, then restore and verify on Ctrl+C/SIGTERM
     #[command(name = "privacy-session")]
     PrivacySession,
     /// Browse/filter relays from `mullvad relay list`
@@ -110,7 +110,18 @@ fn init_tracing(verbose: bool, quiet: bool) {
         .try_init();
 }
 
-fn main() -> Result<()> {
+fn main() {
+    if let Err(e) = real_main() {
+        if let Some(x) = e.downcast_ref::<util::exit::Exit>() {
+            eprintln!("error: {}", x.message);
+            std::process::exit(x.code);
+        }
+        eprintln!("error: {e:#}");
+        std::process::exit(util::exit::GENERAL);
+    }
+}
+
+fn real_main() -> Result<()> {
     let cli = Cli::parse();
     init_tracing(cli.verbose, cli.quiet);
 
@@ -134,7 +145,7 @@ fn main() -> Result<()> {
             // Completions handled above.
             eprintln!("{e:#}");
             // For unit tests / environments without mullvad, still exit non-zero as required
-            std::process::exit(2);
+            std::process::exit(util::exit::MULLVAD_MISSING);
         }
     }
 
@@ -155,7 +166,7 @@ fn main() -> Result<()> {
         }
         Commands::Check => commands::check::run(&out, &cfg)?,
         Commands::Report => commands::report::run(&out, &cfg)?,
-        Commands::Restore => commands::restore::run(&out, &paths, cli.dry_run)?,
+        Commands::Restore => commands::restore::run(&out, &cfg, &paths, cli.dry_run)?,
         Commands::PrivacySession => {
             commands::privacy_session::run(&out, &cfg, &paths, cli.dry_run)?
         }

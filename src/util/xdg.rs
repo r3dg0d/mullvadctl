@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
-use std::fs;
 use std::path::PathBuf;
 
 const QUALIFIER: &str = "dev";
@@ -30,23 +29,7 @@ impl XdgPaths {
         })
     }
 
-    pub fn ensure_all(&self) -> Result<()> {
-        for d in [
-            &self.config_dir,
-            &self.cache_dir,
-            &self.state_dir,
-            &self.data_dir,
-        ] {
-            fs::create_dir_all(d).with_context(|| format!("create directory {}", d.display()))?;
-        }
-        Ok(())
-    }
-
     pub fn default_config_file(&self) -> PathBuf {
         self.config_dir.join("config.toml")
-    }
-
-    pub fn session_file(&self) -> PathBuf {
-        self.state_dir.join("privacy-session.json")
     }
 }
