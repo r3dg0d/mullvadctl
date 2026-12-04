@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
+### Fixed
+- `relay` and `rotate` were broken on current Mullvad releases: the relay list
+  format changed (coordinates on city lines, addresses and ownership on relay
+  lines) and the parser matched nothing, so `rotate` always failed with "no
+  active relays". New parser supports both formats and reports unparsed lines.
+- `status`, `check` and `report` contacted am.i.mullvad.net — falling back to
+  the third-party ifconfig.co — on every run, including while disconnected,
+  sending the user's real IP. `status` now uses only the daemon; external
+  verification is opt-in, Mullvad-endpoint only, and skipped while
+  disconnected unless explicitly allowed.
+- Status parsing moved from human text to `mullvad status --json`.
+
+### Added
+- `privsec.report/v1` output for `status`/`report`/`check`, with structured
+  `details` for UIs (tunnel, Mullvad feature settings, DNS, recovery state).
+- Official feature inspection: lockdown mode, auto-connect, LAN sharing,
+  quantum resistance, DAITA, IPv6, custom DNS / DNS blocking, relay
+  constraints (the WireGuard public key is never read into output).
+- `diagnose`: relay-constraint sanity (constraint matching no relay),
+  reconnect-loop detection from history, relay-list format check.
+- `relay list` filters (`--owned`, `--search`, `--favorites`) with a
+  country/city summary, `relay favorites`, opt-in `relay latency`.
+- `history` (retention 1000 / 90 days) and event-driven `watch` with
+  optional desktop notifications.
+- `profile list|apply|revert`: named relay-location presets, previewed,
+  confirmed, verified by read-back, reversible.
+- `allow_relay_ping` config; `docs/json.md` for widget integration.
+
+### Changed
+- `check` is now `status --verify-exit`; `report` is an alias of `status`.
+  Their JSON shapes changed to `privsec.report/v1`.
+
+
 ### Fixed
 - `privacy-session` now persists the recovery record before any state change,
   including before invoking `macrandom`.

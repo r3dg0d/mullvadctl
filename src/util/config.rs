@@ -15,6 +15,9 @@ pub struct AppConfig {
     pub use_macrandom: bool,
     /// Seconds to wait for the tunnel to reach a requested state (default 30, max 300).
     pub connect_timeout: Option<u64>,
+    /// Allow `relay latency` to ping relay servers without --yes.
+    #[serde(default)]
+    pub allow_relay_ping: bool,
 }
 
 impl AppConfig {
@@ -56,6 +59,7 @@ impl AppConfig {
                 "prefer_fastest" => cfg.prefer_fastest = v == "true" || v == "1",
                 "ip_check_url" => cfg.ip_check_url = Some(v.to_string()),
                 "use_macrandom" => cfg.use_macrandom = v == "true" || v == "1",
+                "allow_relay_ping" => cfg.allow_relay_ping = v == "true" || v == "1",
                 "connect_timeout" => {
                     cfg.connect_timeout = Some(v.parse().with_context(|| {
                         format!("connect_timeout must be a number of seconds, got {v:?}")

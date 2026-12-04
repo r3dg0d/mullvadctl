@@ -1,5 +1,5 @@
 pub mod backend;
 pub mod client;
-pub mod parse;
-pub mod relay;
+pub mod features;
+pub mod relays;
 pub mod state;

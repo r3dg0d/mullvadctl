@@ -1,6 +1,5 @@
 use crate::mullvad::client;
-use crate::mullvad::parse::parse_relay_list;
-use crate::mullvad::relay::filter_relays;
+use crate::mullvad::relays::{self, Filter};
 use crate::util::config::AppConfig;
 use crate::util::output::OutputOpts;
 use anyhow::{bail, Result};
@@ -21,6 +20,7 @@ pub fn run(
     country: Option<&str>,
     fastest: bool,
     dry_run: bool,
+    paths: &crate::util::xdg::XdgPaths,
 ) -> Result<()> {
     if fastest || cfg.prefer_fastest {
         let args = ["relay", "set", "location", "any"];
@@ -55,15 +55,19 @@ pub fn run(
         return Ok(());
     }
 
-    let list = client::run_mullvad_ok(&["relay", "list"])?;
-    let relays = parse_relay_list(&list);
-    let country = country.or(cfg.preferred_country.as_deref());
-    let filtered = filter_relays(&relays, country, None, None, true);
+    let list = relays::parse(&client::run_mullvad_ok(&["relay", "list"])?);
+    let filter = Filter {
+        country: country
+            .or(cfg.preferred_country.as_deref())
+            .map(str::to_string),
+        ..Default::default()
+    };
+    let filtered: Vec<_> = list.relays.iter().filter(|r| filter.matches(r)).collect();
     if filtered.is_empty() {
         bail!("no active relays matched filters");
     }
     let mut rng = rand::thread_rng();
-    let pick = filtered.choose(&mut rng).unwrap();
+    let pick = *filtered.choose(&mut rng).expect("non-empty");
     let host = pick.hostname.clone();
 
     if dry_run {
@@ -113,5 +117,6 @@ pub fn run(
         },
         || format!("Rotated toward {host}\n{}", output.trim()),
     )?;
+    crate::commands::history::record(paths, "action", "rotate_requested", None, None);
     Ok(())
 }
