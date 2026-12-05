@@ -266,3 +266,46 @@ fn restore_without_record_changes_nothing() {
     assert_eq!(env.daemon("state"), "connected");
     assert_eq!(env.daemon("calls"), "", "no mullvad commands should run");
 }
+
+#[test]
+fn privacy_session_invokes_macrandom_non_interactively_for_all_interfaces() {
+    let env = Env::new();
+    // Fake macrandom that records its argv.
+    let fake = env.bin.join("macrandom");
+    fs::write(
+        &fake,
+        "#!/bin/sh\necho \"$*\" > \"$FAKE_MULLVAD_DIR/macrandom.args\"\necho randomized\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = env.state_home.join("cfg/mullvadctl");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        "use_macrandom = true\nconnect_timeout = 5\n",
+    )
+    .unwrap();
+
+    let child = env
+        .cmd()
+        .args(["--json", "privacy-session"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("active session", || {
+        record_phase(&env.record()).as_deref() == Some("active")
+    });
+    assert_eq!(env.daemon("macrandom.args"), "--yes randomize --all");
+    sigterm(child.id());
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("macrandom restore --all"),
+        "restore hint shown"
+    );
+}
