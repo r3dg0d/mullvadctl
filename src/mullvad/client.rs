@@ -113,18 +113,34 @@ pub fn run_mullvad_ok(args: &[&str]) -> Result<String> {
     Ok(output.stdout)
 }
 
+/// Arguments for macrandom >= 0.2: randomize every eligible interface,
+/// non-interactively (privacy-session runs without a terminal prompt; the
+/// user opted in with `use_macrandom = true`). macrandom verifies each change
+/// and rolls back on failure.
+pub const MACRANDOM_ARGS: &[&str] = &["--yes", "randomize", "--all"];
+/// Undo command shown to the user after the session.
+pub const MACRANDOM_RESTORE_HINT: &str = "macrandom restore --all";
+
 /// Optional macrandom dependency.
 pub fn run_macrandom_if_present(dry_run: bool) -> Result<Option<String>> {
     let Some(bin) = which("macrandom") else {
         return Ok(None);
     };
     if dry_run {
-        return Ok(Some(format!("would run: {} randomize", bin.display())));
+        return Ok(Some(format!(
+            "would run: {} {}",
+            bin.display(),
+            MACRANDOM_ARGS.join(" ")
+        )));
     }
-    let output = run_bounded(&bin, &["randomize"], Duration::from_secs(60))?;
+    let output = run_bounded(&bin, MACRANDOM_ARGS, Duration::from_secs(90))?;
     let combined = format!("{}{}", output.stdout, output.stderr);
     if !output.status.success() {
-        bail!("macrandom failed: {}", combined.trim());
+        bail!(
+            "macrandom exited with {:?}: {}",
+            output.status.code(),
+            combined.trim()
+        );
     }
     Ok(Some(combined))
 }

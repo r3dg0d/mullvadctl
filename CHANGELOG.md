@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `privacy-session` with `use_macrandom = true` ran `macrandom randomize`
+  without an interface, which macrandom always rejected (0.1.x) and which
+  0.2 also refuses without `--yes`. It now runs `macrandom --yes randomize
+  --all` (macrandom verifies each change and rolls back on failure) and the
+  restore hint is `macrandom restore --all`. Requires macrandom >= 0.2.
+
 ## [0.2.0] - 2026-12-03
 
 ### Fixed

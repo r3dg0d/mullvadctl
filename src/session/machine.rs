@@ -298,8 +298,10 @@ pub fn restore(
 
     if rec.macrandom_invoked {
         actions.push(
-            "macrandom was invoked for this session; run `macrandom restore` to return interfaces to their original MAC addresses"
-                .into(),
+            format!(
+                "macrandom was invoked for this session; run `{}` to return interfaces to their original MAC addresses",
+                crate::mullvad::client::MACRANDOM_RESTORE_HINT
+            ),
         );
     }
 
