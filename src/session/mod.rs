@@ -152,7 +152,7 @@ impl SessionStore {
             .truncate(false)
             .write(true)
             .mode(0o600)
-            .custom_flags(libc_o_nofollow())
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&path)
             .with_context(|| format!("open lock {}", path.display()))?;
         match file.try_lock() {
@@ -178,7 +178,7 @@ impl SessionStore {
                 .create_new(true)
                 .write(true)
                 .mode(0o600)
-                .custom_flags(libc_o_nofollow())
+                .custom_flags(libc::O_NOFOLLOW)
                 .open(&tmp)
                 .with_context(|| format!("create {}", tmp.display()))?;
             f.write_all(&data)?;
@@ -240,11 +240,6 @@ pub fn parse_record(data: &str) -> Result<Loaded> {
             })
         }
     }
-}
-
-const fn libc_o_nofollow() -> i32 {
-    // O_NOFOLLOW on Linux (all architectures Rust supports here use 0o400000).
-    0o400000
 }
 
 #[cfg(test)]
