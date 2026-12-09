@@ -642,6 +642,7 @@ dependencies = [
  "clap_complete",
  "ctrlc",
  "directories",
+ "libc",
  "predicates",
  "pretty_assertions",
  "rand",

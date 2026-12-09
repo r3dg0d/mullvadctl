@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- On aarch64, private state files (session record, history, favourites) were
+  opened without symlink protection: `O_NOFOLLOW` was hard-coded with its
+  x86-64 value. The `lstat` pre-check still refused plain symlinks, but a
+  symlink swapped in between the check and the open was followed. Now
+  `libc::O_NOFOLLOW`, with a direct test; CI tests on ARM64.
 - Update serde_json to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
   RUSTSEC-2026-0659) and serde to 1.0.230. Lockfile-only change.
 
