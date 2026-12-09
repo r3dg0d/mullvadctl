@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Update serde_json to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659) and serde to 1.0.230. Lockfile-only change.
+
 ### Fixed
 - `privacy-session` with `use_macrandom = true` ran `macrandom randomize`
   without an interface, which macrandom always rejected (0.1.x) and which
